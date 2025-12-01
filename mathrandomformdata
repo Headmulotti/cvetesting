@@ -1,0 +1,311 @@
+# CVE‑2025-7783
+# usage python3 {flenameofthis} {yourtxtdoc}
+
+#!/usr/bin/env python3
+"""
+CVE-2025-7783 Boundary Predictability Analyzer
+Analyzes form-data boundaries to detect weak randomness vulnerability
+"""
+
+import sys
+import re
+from pathlib import Path
+from collections import Counter
+import math
+
+def read_boundaries_from_file(filepath):
+    """
+    Read boundaries from a text file.
+    Supports various formats:
+    - One boundary per line
+    - Full HTTP headers with Content-Type
+    - Just the hex values
+    """
+    boundaries = []
+    
+    try:
+        with open(filepath, 'r') as f:
+            content = f.read()
+        
+        # Try to extract boundaries from various formats
+        # Format 1: boundary=----geckoformboundaryXXXX
+        pattern1 = re.findall(r'boundary=(----[a-zA-Z0-9]+)', content)
+        boundaries.extend(pattern1)
+        
+        # Format 2: ----geckoformboundaryXXXX (without "boundary=")
+        if not boundaries:
+            pattern2 = re.findall(r'(----geckoformboundary[a-f0-9]{32})', content)
+            boundaries.extend(pattern2)
+        
+        # Format 3: Just hex values (32 chars)
+        if not boundaries:
+            pattern3 = re.findall(r'\b([a-f0-9]{32})\b', content)
+            boundaries.extend(pattern3)
+        
+        # Remove duplicates while preserving order
+        seen = set()
+        unique_boundaries = []
+        for b in boundaries:
+            if b not in seen:
+                seen.add(b)
+                unique_boundaries.append(b)
+        
+        return unique_boundaries
+    
+    except FileNotFoundError:
+        print(f"❌ Error: File '{filepath}' not found")
+        sys.exit(1)
+    except Exception as e:
+        print(f"❌ Error reading file: {e}")
+        sys.exit(1)
+
+def extract_hex_portion(boundary):
+    """Extract the hex portion from a boundary string"""
+    # Remove common prefixes
+    hex_part = boundary.replace('----geckoformboundary', '')
+    hex_part = hex_part.replace('boundary=', '')
+    hex_part = hex_part.replace('----', '').strip()
+    return hex_part
+
+def calculate_entropy(values):
+    """Calculate Shannon entropy of the differences"""
+    if len(values) < 2:
+        return 0
+    
+    # Calculate byte-level entropy
+    all_bytes = []
+    for val in values:
+        # Convert to bytes
+        byte_length = (val.bit_length() + 7) // 8
+        all_bytes.extend(val.to_bytes(byte_length, 'big'))
+    
+    if not all_bytes:
+        return 0
+    
+    # Calculate frequency
+    freq = Counter(all_bytes)
+    entropy = 0
+    total = len(all_bytes)
+    
+    for count in freq.values():
+        p = count / total
+        entropy -= p * math.log2(p)
+    
+    return entropy
+
+def analyze_boundaries(boundaries):
+    """
+    Comprehensive analysis of boundary predictability
+    Returns True if vulnerable, False if safe
+    """
+    print("=" * 70)
+    print("CVE-2025-7783 BOUNDARY PREDICTABILITY ANALYSIS")
+    print("=" * 70)
+    
+    if len(boundaries) < 2:
+        print("\n❌ ERROR: Need at least 2 boundaries to analyze")
+        print(f"   Found only {len(boundaries)} boundary")
+        return None
+    
+    # Extract hex portions
+    hex_values = [extract_hex_portion(b) for b in boundaries]
+    
+    print(f"\n📋 Collected {len(hex_values)} boundaries")
+    print("-" * 70)
+    
+    # Display boundaries
+    for i, (original, hex_val) in enumerate(zip(boundaries[:15], hex_values[:15])):
+        if len(hex_val) == 32:  # Standard length
+            print(f"  {i+1:2d}. {hex_val}")
+        else:
+            print(f"  {i+1:2d}. {original}")
+    
+    if len(boundaries) > 15:
+        print(f"  ... and {len(boundaries) - 15} more")
+    
+    # Try to parse as hex integers
+    try:
+        int_values = []
+        for hv in hex_values:
+            if len(hv) >= 16:  # At least 16 hex chars
+                int_values.append(int(hv, 16))
+        
+        if len(int_values) < 2:
+            print("\n⚠️  WARNING: Could not parse boundaries as hex values")
+            return None
+        
+        # Calculate differences between consecutive values
+        differences = [int_values[i+1] - int_values[i] for i in range(len(int_values)-1)]
+        abs_differences = [abs(d) for d in differences]
+        
+        print("\n" + "=" * 70)
+        print("📊 STATISTICAL ANALYSIS")
+        print("=" * 70)
+        
+        # Basic statistics
+        min_diff = min(abs_differences)
+        max_diff = max(abs_differences)
+        avg_diff = sum(abs_differences) / len(abs_differences)
+        
+        print(f"\n  Difference Statistics:")
+        print(f"    • Minimum difference:  {min_diff:>30,}")
+        print(f"    • Maximum difference:  {max_diff:>30,}")
+        print(f"    • Average difference:  {avg_diff:>30,.0f}")
+        
+        # Calculate expected values for good randomness
+        hex_length = len(hex_values[0])
+        max_value = 16 ** hex_length
+        expected_diff = max_value / (len(int_values) + 1)
+        
+        print(f"\n  Randomness Metrics:")
+        print(f"    • Maximum possible value: {max_value:>27,}")
+        print(f"    • Expected random diff:   {expected_diff:>27,.0f}")
+        
+        # Calculate ratio
+        ratio = avg_diff / expected_diff if expected_diff > 0 else 0
+        print(f"    • Actual/Expected ratio:  {ratio:>27.6f}")
+        print(f"      (Good randomness ≈ 1.0, Vulnerable << 0.001)")
+        
+        # Entropy analysis
+        entropy = calculate_entropy(int_values)
+        max_entropy = 8.0  # Maximum entropy for byte values
+        print(f"\n  Entropy Analysis:")
+        print(f"    • Shannon entropy:        {entropy:>27.4f} bits/byte")
+        print(f"    • Maximum entropy:        {max_entropy:>27.4f} bits/byte")
+        print(f"    • Entropy ratio:          {entropy/max_entropy:>27.2%}")
+        
+        # Sequential pattern detection
+        sequential_threshold = 1000
+        sequential_count = sum(1 for d in abs_differences if d < sequential_threshold)
+        sequential_percent = (sequential_count / len(differences)) * 100
+        
+        print(f"\n  Pattern Analysis:")
+        print(f"    • Sequential patterns:    {sequential_count:>27} / {len(differences)}")
+        print(f"    • Sequential percentage:  {sequential_percent:>26.1f}%")
+        print(f"      (Values differing by < {sequential_threshold:,})")
+        
+        # Show some actual differences
+        print(f"\n  Sample Differences (first 10):")
+        for i, diff in enumerate(differences[:10]):
+            print(f"    {i+1:2d}. {diff:>30,}  {'← SUSPICIOUS!' if abs(diff) < 10000 else ''}")
+        
+        # Vulnerability assessment
+        print("\n" + "=" * 70)
+        print("🔍 VULNERABILITY ASSESSMENT")
+        print("=" * 70)
+        
+        vulnerability_score = 0
+        findings = []
+        
+        # Check 1: Very small differences
+        if max_diff < 10000:
+            vulnerability_score += 3
+            findings.append("🚨 CRITICAL: All differences are extremely small (< 10,000)")
+            findings.append("   This indicates sequential or near-sequential values")
+        elif avg_diff < expected_diff / 10000:
+            vulnerability_score += 2
+            findings.append("⚠️  WARNING: Differences are much smaller than expected")
+        
+        # Check 2: Sequential patterns
+        if sequential_percent > 50:
+            vulnerability_score += 2
+            findings.append(f"🚨 CRITICAL: {sequential_percent:.0f}% of values are sequential")
+        elif sequential_percent > 10:
+            vulnerability_score += 1
+            findings.append(f"⚠️  WARNING: {sequential_percent:.0f}% of values show sequential patterns")
+        
+        # Check 3: Low entropy
+        if entropy < 4.0:
+            vulnerability_score += 1
+            findings.append(f"⚠️  WARNING: Low entropy ({entropy:.2f} bits/byte)")
+        
+        # Check 4: Poor randomness ratio
+        if ratio < 0.00001:
+            vulnerability_score += 2
+            findings.append(f"🚨 CRITICAL: Randomness ratio is extremely low ({ratio:.10f})")
+        elif ratio < 0.001:
+            vulnerability_score += 1
+            findings.append(f"⚠️  WARNING: Randomness ratio is low ({ratio:.6f})")
+        
+        # Display findings
+        print()
+        if findings:
+            for finding in findings:
+                print(f"  {finding}")
+        else:
+            print("  ✓ No obvious vulnerability indicators found")
+        
+        # Final verdict
+        print("\n" + "=" * 70)
+        if vulnerability_score >= 3:
+            print("🚨 VERDICT: VULNERABLE to CVE-2025-7783")
+            print("=" * 70)
+            print("\n  The boundaries show HIGHLY PREDICTABLE patterns!")
+            print("  This application is using weak randomness (likely Math.random())")
+            print("  for generating multipart form boundaries.\n")
+            print("  ⚠️  Risk: HTTP Parameter Pollution (HPP) attacks possible")
+            print("  ⚠️  Attackers can predict boundaries and inject form parameters")
+            return True
+        elif vulnerability_score >= 1:
+            print("⚠️  VERDICT: POSSIBLY VULNERABLE to CVE-2025-7783")
+            print("=" * 70)
+            print("\n  The boundaries show some suspicious patterns.")
+            print("  Further investigation recommended.")
+            print("  Collect more samples for conclusive analysis.")
+            return None
+        else:
+            print("✓ VERDICT: NOT VULNERABLE to CVE-2025-7783")
+            print("=" * 70)
+            print("\n  The boundaries appear to be sufficiently random.")
+            print("  No obvious vulnerability indicators detected.")
+            return False
+        
+        print("\n" + "=" * 70)
+        
+    except ValueError as e:
+        print(f"\n❌ Error parsing hex values: {e}")
+        print("   Boundaries may not be in hex format")
+        return None
+
+def main():
+    """Main function"""
+    print("\n" + "=" * 70)
+    print("  CVE-2025-7783 Form-Data Boundary Analyzer")
+    print("  Detects predictable boundaries in multipart/form-data")
+    print("=" * 70 + "\n")
+    
+    # Get filename from command line or prompt
+    if len(sys.argv) > 1:
+        filepath = sys.argv[1]
+    else:
+        filepath = input("Enter path to boundaries file: ").strip()
+    
+    if not filepath:
+        print("❌ No file specified")
+        sys.exit(1)
+    
+    # Read boundaries
+    print(f"📁 Reading boundaries from: {filepath}\n")
+    boundaries = read_boundaries_from_file(filepath)
+    
+    if not boundaries:
+        print("❌ No boundaries found in file")
+        print("\nSupported formats:")
+        print("  • Content-Type: multipart/form-data; boundary=----geckoformboundary...")
+        print("  • ----geckoformboundary7648d2a52b8b80d8bde07f8979df56b7")
+        print("  • 7648d2a52b8b80d8bde07f8979df56b7")
+        sys.exit(1)
+    
+    # Analyze
+    result = analyze_boundaries(boundaries)
+    
+    # Exit code
+    if result is True:
+        sys.exit(2)  # Vulnerable
+    elif result is False:
+        sys.exit(0)  # Safe
+    else:
+        sys.exit(1)  # Uncertain
+
+if __name__ == "__main__":
+    main()
